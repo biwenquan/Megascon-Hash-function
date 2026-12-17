@@ -134,6 +134,9 @@ void permutation(unsigned char *state, unsigned rounds)
 /// @param[out] output The base address of digest
 /// @return 0 for success, 1 for error
 int hash_sponge(int hash, int rate, const unsigned char *input, ULL input_len_bits, int output_len_bits, unsigned char *output){
+    if (input_len_bits > (UINT64_MAX - 8*rate)){
+        return -1;
+    }
     unsigned char state[256];
     unsigned char IV[256];
     memset(IV, 0, sizeof(IV));
