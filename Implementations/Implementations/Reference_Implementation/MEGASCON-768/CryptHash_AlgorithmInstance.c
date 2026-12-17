@@ -141,7 +141,7 @@ void permutation(unsigned char *state, unsigned rounds)
 /// @param[out] output The base address of digest
 /// @return 0 for success, 1 for error
 int hash_Fsponge(int hash, int rate, const unsigned char *input, ULL input_len_bits, int output_len_bits, unsigned char *output){
-    if (rate != 152 || hash != 96){
+    if (rate != 152 || hash != 96 || input_len_bits > (UINT64_MAX - 8*rate)){
         //printf("Invalid rate or hash length\n");
         return -1;
     }
