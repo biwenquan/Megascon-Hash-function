@@ -637,7 +637,7 @@ extern "C" void permutation(unsigned char *state, unsigned rounds)
 /// @param[in] input_len_bits The length of message in BITS
 /// @param[in] output_len_bits The length of digest in BITS
 /// @param[out] output The base address of digest
-/// @return 0 for success, 1 for error
+/// @return 0 for success, -1 for error
 extern "C" int hash_sponge(int hash, int rate,
                             const unsigned char *input,
                             ULL input_len_bits,
@@ -649,7 +649,7 @@ extern "C" int hash_sponge(int hash, int rate,
     }
 
     State2048 state{};
-    ((unsigned char *)state.w)[255] = 11; // set IV
+    state.w[7][3] = 0x06020f0000040000ULL; // I <- IV: word x_{7,3} of Sect. 2.5, Table 2 (domain separation)
 
     const ULL rate_bits = 128ULL * 8ULL;
     const ULL full_blocks = input_len_bits / rate_bits;
@@ -670,12 +670,14 @@ extern "C" int hash_sponge(int hash, int rate,
         std::memcpy(last_block, tail, static_cast<size_t>(rem_full_bytes));
     }
 
+    // padding M || 1 || 0^*: bits are numbered from the least significant bit of each byte
     if (rem_extra_bits > 0) {
-        unsigned char mask = static_cast<unsigned char>(0xFFu << (8 - rem_extra_bits));
-        last_block[rem_full_bytes] = tail[rem_full_bytes] & mask;
-        last_block[rem_full_bytes] |= static_cast<unsigned char>(0x80u >> rem_extra_bits);
+        // the interface stores the last bits of the message in the high-order bits of the
+        // last byte: move them to the low-order bits, then append the bit 1
+        last_block[rem_full_bytes] = static_cast<unsigned char>(
+            (tail[rem_full_bytes] >> (8 - rem_extra_bits)) | (1u << rem_extra_bits));
     } else {
-        last_block[rem_full_bytes] = 0x80;
+        last_block[rem_full_bytes] = 0x01; // for whole bytes, the padding appends the byte 0x01
     }
 
     fast_absorb_blocks128_dispatch(state, last_block, 1, 15);
@@ -684,19 +686,22 @@ extern "C" int hash_sponge(int hash, int rate,
     ULL produced = 0;
 
     while (produced < out_bytes) {
-        ULL take = (out_bytes - produced < 160ULL) ? (out_bytes - produced) : 160ULL;
+        ULL take = (out_bytes - produced < 128ULL) ? (out_bytes - produced) : 128ULL; // rate = 128 bytes
 
         std::memcpy(output + produced, state.w, take);
         produced += take;
 
         if (produced < out_bytes) {
-            permute2048_dispatch(state, 20);
+            permute2048_dispatch(state, 15);
         }
     }
 
     if ((output_len_bits & 7ULL) != 0) {
+        // T = first_l(Z): keep the low-order bits of the last byte and return them in its
+        // high-order bits, as the interface does for the last byte of a message
         int r = static_cast<int>(output_len_bits & 7ULL);
-        output[out_bytes - 1] &= static_cast<unsigned char>(0xFFU << (8 - r));
+        output[out_bytes - 1] = static_cast<unsigned char>(
+            (output[out_bytes - 1] & ((1u << r) - 1u)) << (8 - r));
     }
 
     // std::memcpy(output, state.w, static_cast<size_t>(hash));

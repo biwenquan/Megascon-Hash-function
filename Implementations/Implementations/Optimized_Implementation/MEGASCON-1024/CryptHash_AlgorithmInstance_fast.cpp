@@ -521,7 +521,7 @@ static inline void fast_absorb_one120_scalar(State2048& state,
     absorb_block120_scalar(state, block);
 
     if (final_block) {
-        state.w[3][3] ^= 0x80ULL;
+        state.w[7][3] ^= 1ULL; // last block: xor the constant 1 (x_{7,3} ^= 1)
     }
 
     uint64_t f33 = state.w[3][3];
@@ -571,7 +571,7 @@ static inline void absorb_block120_sse_regs(Vec256_SSE row[8], const unsigned ch
 }
 
 static inline void domain_sep120_sse_regs(Vec256_SSE row[8]) {
-    row[3].hi = _mm_xor_si128(row[3].hi, _mm_set_epi64x(0x80LL, 0LL));
+    row[7].hi = _mm_xor_si128(row[7].hi, _mm_set_epi64x(1LL, 0LL)); // x_{7,3} ^= 1
 }
 
 static inline void feedforward120_sse_regs(Vec256_SSE row[8], unsigned rounds) {
@@ -628,7 +628,7 @@ static inline void absorb_block120_avx2_regs(__m256i row[8], const unsigned char
 }
 
 static inline void domain_sep120_avx2_regs(__m256i row[8]) {
-    row[3] = _mm256_xor_si256(row[3], _mm256_set_epi64x(0x80LL, 0LL, 0LL, 0LL));
+    row[7] = _mm256_xor_si256(row[7], _mm256_set_epi64x(1LL, 0LL, 0LL, 0LL)); // x_{7,3} ^= 1
 }
 
 static inline void feedforward120_avx2_regs(__m256i row[8], unsigned rounds) {
@@ -690,7 +690,7 @@ static inline void absorb_block120_avx512_regs(__m256i row[8], const unsigned ch
 }
 
 static inline void domain_sep120_avx512_regs(__m256i row[8]) {
-    row[3] = _mm256_xor_si256(row[3], _mm256_set_epi64x(0x80LL, 0LL, 0LL, 0LL));
+    row[7] = _mm256_xor_si256(row[7], _mm256_set_epi64x(1LL, 0LL, 0LL, 0LL)); // x_{7,3} ^= 1
 }
 
 static inline void feedforward120_avx512_regs(__m256i row[8], unsigned rounds) {
@@ -769,18 +769,15 @@ extern "C" int hash_Fsponge(int hash, int rate,
                              int output_len_bits,
                              unsigned char *output)
 {
-    if (rate != 120 || hash != 128) {
-        std::printf("Invalid rate or hash length\n");
+    if (rate != 120 || hash != 128 || output_len_bits != hash * 8) {
         return -1;
     }
     if (output == nullptr || (input == nullptr && input_len_bits != 0)) {
         return -1;
     }
 
-    (void)output_len_bits;
-
     State2048 state{};
-    ((unsigned char *)state.w)[255] = 5; // set IV
+    state.w[7][3] = 0x040310040003c000ULL; // I <- IV: word x_{7,3} of Sect. 2.5, Table 2 (domain separation)
 
     const ULL rate_bits = 120ULL * 8ULL;
     const ULL full_blocks = input_len_bits / rate_bits;
@@ -801,12 +798,14 @@ extern "C" int hash_Fsponge(int hash, int rate,
         std::memcpy(last_block, tail, static_cast<size_t>(rem_full_bytes));
     }
 
+    // padding M || 1 || 0^*: bits are numbered from the least significant bit of each byte
     if (rem_extra_bits > 0) {
-        unsigned char mask = static_cast<unsigned char>(0xFFu << (8 - rem_extra_bits));
-        last_block[rem_full_bytes] = tail[rem_full_bytes] & mask;
-        last_block[rem_full_bytes] |= static_cast<unsigned char>(0x80u >> rem_extra_bits);
+        // the interface stores the last bits of the message in the high-order bits of the
+        // last byte: move them to the low-order bits, then append the bit 1
+        last_block[rem_full_bytes] = static_cast<unsigned char>(
+            (tail[rem_full_bytes] >> (8 - rem_extra_bits)) | (1u << rem_extra_bits));
     } else {
-        last_block[rem_full_bytes] = 0x80;
+        last_block[rem_full_bytes] = 0x01; // for whole bytes, the padding appends the byte 0x01
     }
 
     fast_absorb_blocks120_dispatch(state, last_block, 1, 16, true);

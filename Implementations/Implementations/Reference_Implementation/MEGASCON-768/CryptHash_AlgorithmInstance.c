@@ -25,6 +25,9 @@ other purposes.
 
 #define ULL unsigned long long
 
+// Initial value of the word x_{7,3} (Sect. 2.5, Table 2); all the other words of IV are zero
+#define IV_X73 0x030310030004c000ULL
+
 typedef struct __attribute__((aligned(64))) {
     uint64_t w[8][4];
 } State2048;
@@ -124,12 +127,40 @@ void permute2048_scalar(State2048 *s, unsigned rounds)
         add_constant_scalar(s, r);
     }
 }
+
+/* The state is a string of 256 bytes. The word x_{i,j} is the little-endian
+   integer formed by the bytes 8(4i+j) .. 8(4i+j)+7 (Sect. 2.4 of the
+   specification), independently of the endianness of the platform. */
+static uint64_t load64_le(const unsigned char *p)
+{
+    uint64_t x = 0;
+    for (int i = 7; i >= 0; i--) {
+        x = (x << 8) | p[i];
+    }
+    return x;
+}
+
+static void store64_le(unsigned char *p, uint64_t x)
+{
+    for (int i = 0; i < 8; i++) {
+        p[i] = (unsigned char)(x >> (8 * i));
+    }
+}
+
 void permutation(unsigned char *state, unsigned rounds)
 {
     State2048 s;
-    memcpy(s.w, state, sizeof(s.w));
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 4; j++) {
+            s.w[i][j] = load64_le(state + 8 * (4 * i + j));
+        }
+    }
     permute2048_scalar(&s, rounds);
-    memcpy(state, s.w, sizeof(s.w));
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 4; j++) {
+            store64_le(state + 8 * (4 * i + j), s.w[i][j]);
+        }
+    }
 }
 
 /// @brief The hash function based on F-sponge construction
@@ -139,17 +170,16 @@ void permutation(unsigned char *state, unsigned rounds)
 /// @param[in] input_len_bits The length of message in BITS
 /// @param[in] output_len_bits The length of digest in BITS (should be equal to hash)
 /// @param[out] output The base address of digest
-/// @return 0 for success, 1 for error
+/// @return 0 for success, -1 for error
 int hash_Fsponge(int hash, int rate, const unsigned char *input, ULL input_len_bits, int output_len_bits, unsigned char *output){
-    if (rate != 152 || hash != 96 || input_len_bits > (UINT64_MAX - 8*rate)){
+    if (rate != 152 || hash != 96 || output_len_bits != hash * 8 || input_len_bits > (UINT64_MAX - 8*rate)){
         //printf("Invalid rate or hash length\n");
         return -1;
     }
     unsigned char state[256];
-    unsigned char IV[256];
-    memset(IV, 0, sizeof(IV));
-    IV[255] = 4;
-    memcpy(state, IV, sizeof(IV));
+    // initialization: I <- IV (domain separation)
+    memset(state, 0, sizeof(state));
+    store64_le(state + 248, IV_X73);
     // padding
     ULL padded_input_len_bits = ((input_len_bits + rate*8) / (rate*8)) * rate*8;
     ULL padded_input_len = padded_input_len_bits / 8;
@@ -160,13 +190,16 @@ int hash_Fsponge(int hash, int rate, const unsigned char *input, ULL input_len_b
     memset(padded_input, 0, padded_input_len);
     ULL full_bytes = input_len_bits / 8;
     int remaining_bits = input_len_bits % 8;
-    memcpy(padded_input, input, full_bytes);
+    if (full_bytes > 0) {
+        memcpy(padded_input, input, full_bytes);
+    }
+    // padding M || 1 || 0^*: bits are numbered from the least significant bit of each byte
     if (remaining_bits > 0) {
-        unsigned char mask = 0xFF << (8 - remaining_bits);
-        padded_input[full_bytes] = input[full_bytes] & mask;
-        padded_input[full_bytes] |= 0x80 >> remaining_bits; // padding with 0x80
+        // the interface stores the last remaining_bits bits of the message in the high-order
+        // bits of the last byte: move them to the low-order bits, then append the bit 1
+        padded_input[full_bytes] = (unsigned char)((input[full_bytes] >> (8 - remaining_bits)) | (1u << remaining_bits));
     } else {
-        padded_input[full_bytes] = 0x80; // padding with 0x80
+        padded_input[full_bytes] = 0x01; // for whole bytes, the padding appends the byte 0x01
     }
     // absorbing phase
     ULL blocks = padded_input_len / rate;
@@ -177,7 +210,7 @@ int hash_Fsponge(int hash, int rate, const unsigned char *input, ULL input_len_b
             state[j] ^= padded_input[i * rate + j];
         }
         if (i == blocks - 1) {
-            state[rate] ^= 0x80; // domain separation
+            state[248] ^= 0x01; // last block: xor the constant 1 (x_{7,3} ^= 1)
         }
         memcpy(forward + rate, state + rate, 256 - rate);
         permutation(state, 16);
