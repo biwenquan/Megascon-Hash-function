@@ -8,7 +8,9 @@ This directory contains both optimized and reference implementations of the MEGA
 Implementations/
 ├── Optimized_Implementation/
 │   ├── MEGASCON-384/        # Optimized implementation of MEGASCON-384
+│   ├── MEGASCON-384-XOF/    # Optimized implementation of MEGASCON-384 in XOF mode
 │   ├── MEGASCON-512/        # Optimized implementation of MEGASCON-512
+│   ├── MEGASCON-512-XOF/    # Optimized implementation of MEGASCON-512 in XOF mode
 │   ├── MEGASCON-768/        # Optimized implementation of MEGASCON-768
 │   └── MEGASCON-1024/       # Optimized implementation of MEGASCON-1024
 └── Reference_Implementation/
